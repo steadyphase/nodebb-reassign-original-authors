@@ -18,7 +18,7 @@ func main() {
 	fs := flag.NewFlagSet("nodebb-connect", flag.ExitOnError)
 
 	nodebbBase := fs.String("nodebb", "", "NodeBB base URL, e.g. http://localhost:4567")
-	cookiesPath := fs.String("cookies", "", "Optional: Netscape cookies.txt file (for authenticated requests)")
+	cookiesPath := fs.String("cookies", "", " Netscape cookies.txt file (for authenticated requests)")
 	timeout := fs.Duration("timeout", 15*time.Second, "HTTP client timeout")
 	ua := fs.String("ua", "nodebb-connect/1.0", "User-Agent")
 	verbose := fs.Bool("v", true, "Verbose logging")
@@ -56,27 +56,16 @@ func main() {
 		log.Fatalf("client: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
-	defer cancel()
+	ctx := context.Background()
 
 	csrf, err := client.FetchCSRF(ctx)
 	if err != nil {
 		log.Fatalf("connect failed: %v", err)
 	}
 
-	me, meErr := client.FetchMe(ctx)
-
 	if *verbose {
 		fmt.Printf("✅ Connected to NodeBB: %s\n", client.BaseURL.String())
 		fmt.Printf("✅ CSRF token fetched (length=%d)\n", len(csrf))
-
-		if meErr == nil && me.Username != "" {
-			fmt.Printf("✅ Authenticated as: %s (uid=%d)\n", me.Username, me.UID)
-		} else if *cookiesPath != "" {
-			fmt.Printf("⚠️  Could not confirm authenticated user (cookies provided). Details: %v\n", meErr)
-		} else {
-			fmt.Printf("ℹ️  No cookies provided; skipping authenticated check.\n")
-		}
 	}
 
 	authorMap, err := nodebb.ParseAuthorMapping(*userMapStr)

@@ -86,8 +86,6 @@ type MeResponse struct {
 	Username string `json:"username"`
 }
 
-// FetchMe tries to call /api/v3/users/me to confirm authentication.
-// If cookies are not valid, it will likely return a non-2xx or empty payload.
 func (c *Client) FetchMe(ctx context.Context) (MeResponse, error) {
 	u := c.BaseURL.ResolveReference(&url.URL{Path: "/api/v3/users/me"})
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
@@ -120,7 +118,6 @@ func (c *Client) FetchMe(ctx context.Context) (MeResponse, error) {
 	return out, nil
 }
 
-// (Optional helper you can keep for future API work)
 func (c *Client) postJSON(ctx context.Context, urlStr string, payload any) ([]byte, error) {
 	if c.csrfToken == "" {
 		return nil, fmt.Errorf("csrf token not set; call FetchCSRF first")
