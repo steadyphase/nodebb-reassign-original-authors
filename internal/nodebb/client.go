@@ -150,12 +150,16 @@ func (c *Client) postJSON(ctx context.Context, urlStr string, payload any) ([]by
 	return body, nil
 }
 
-// FetchUsers calls /api/users and returns the users list.
-func (c *Client) FetchUsers(ctx context.Context) ([]User, error) {
+func (c *Client) fetchUsersPage(ctx context.Context, page int) ([]User, int, error) {
 	u := c.BaseURL.ResolveReference(&url.URL{Path: "/api/users"})
+
+	q := u.Query()
+	q.Set("page", fmt.Sprintf("%d", page))
+	u.RawQuery = q.Encode()
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	req.Header.Set("User-Agent", c.UserAgent)
 	req.Header.Set("Accept", "application/json")
@@ -165,60 +169,80 @@ func (c *Client) FetchUsers(ctx context.Context) ([]User, error) {
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer resp.Body.Close()
 
 	body, _ := ioReadAllLimit(resp, 2<<20)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("GET /api/users status %d: %s", resp.StatusCode, string(body))
+		return nil, resp.StatusCode, fmt.Errorf("GET /api/users?page=%d status %d: %s", page, resp.StatusCode, string(body))
 	}
 
 	// NodeBB commonly returns: { "users": [ ... ] }
 	var wrapper struct {
 		Users []User `json:"users"`
 	}
-	if err := json.Unmarshal(body, &wrapper); err == nil && len(wrapper.Users) > 0 {
-		return wrapper.Users, nil
+	if err := json.Unmarshal(body, &wrapper); err == nil {
+		return wrapper.Users, resp.StatusCode, nil
 	}
 
-	// Fallback: maybe it returns a raw array
+	// Fallback: in case older/custom APIs return a raw array
 	var arr []User
 	if err := json.Unmarshal(body, &arr); err != nil {
-		return nil, fmt.Errorf("decode /api/users: %w (body=%s)", err, string(body))
+		return nil, resp.StatusCode, fmt.Errorf("decode /api/users page %d: %w (body=%s)", page, err, string(body))
 	}
-	return arr, nil
+	return arr, resp.StatusCode, nil
 }
 
-// FetchTopic calls /api/topic/<tid> and returns topic with posts.
-func (c *Client) FetchTopic(ctx context.Context, tid int) (Topic, error) {
-	u := c.BaseURL.ResolveReference(&url.URL{Path: fmt.Sprintf("/api/topic/%d", tid)})
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return Topic{}, err
-	}
-	req.Header.Set("User-Agent", c.UserAgent)
-	req.Header.Set("Accept", "application/json")
-	if c.csrfToken != "" {
-		req.Header.Set("x-csrf-token", c.csrfToken)
+// FetchUsers calls /api/users and returns the users list.
+func (c *Client) FetchUsers(ctx context.Context) ([]User, error) {
+	var (
+		page       = 1
+		allUsers   []User
+		seenUIDs   = make(map[int]struct{})
+		gotAnyPage = false
+	)
+
+	for {
+		users, status, err := c.fetchUsersPage(ctx, page)
+		if err != nil {
+			// NodeBB returns 404 when the page parameter exceeds available pages.
+			// If we've already successfully grabbed previous pages, treat 404 as "done".
+			if status == http.StatusNotFound && gotAnyPage {
+				break
+			}
+			return nil, err
+		}
+		gotAnyPage = true
+
+		// If the page is empty, we've reached the end
+		if len(users) == 0 {
+			break
+		}
+
+		// Append new users, deduplicating by UID in case NodeBB overlaps pages
+		addedThisPage := 0
+		for _, u := range users {
+			if u.UID <= 0 {
+				continue
+			}
+			if _, ok := seenUIDs[u.UID]; ok {
+				continue
+			}
+			seenUIDs[u.UID] = struct{}{}
+			allUsers = append(allUsers, u)
+			addedThisPage++
+		}
+
+		// If we didn't add anything new on this iteration, break to prevent infinite loops
+		if addedThisPage == 0 {
+			break
+		}
+
+		page++
 	}
 
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
-		return Topic{}, err
-	}
-	defer resp.Body.Close()
-
-	body, _ := ioReadAllLimit(resp, 8<<20)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return Topic{}, fmt.Errorf("GET /api/topic/%d status %d: %s", tid, resp.StatusCode, string(body))
-	}
-
-	var t Topic
-	if err := json.Unmarshal(body, &t); err != nil {
-		return Topic{}, fmt.Errorf("decode topic %d: %w", tid, err)
-	}
-	return t, nil
+	return allUsers, nil
 }
 
 // ChangePostsOwner calls the v3 write API endpoint to reassign post owners.
